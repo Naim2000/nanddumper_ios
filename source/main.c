@@ -317,7 +317,7 @@ int do_nand_backup()
 #endif
 
 		input_scan();
-		if (input_read(INPUT_START | INPUT_EJECT)) {
+		if (input_read(INPUT_HOME | INPUT_START | INPUT_EJECT)) {
 			// Time to exit
 #ifdef NANDDUMPER_READ_TEST
 			printf_clearln("");

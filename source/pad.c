@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <unistd.h>
+#include <ogc/video.h>
 
 #include "pad.h"
 
@@ -10,7 +11,7 @@ static int input_initialized = 0;
 // #define INPUT_USB_KEYBOARD
 #define INPUT_USE_FACEBTNS
 
-
+/* <Includes> */
 #ifdef INPUT_WIIMOTE
 #include <wiiuse/wpad.h>
 #endif
@@ -25,29 +26,30 @@ static int input_initialized = 0;
 
 #ifdef INPUT_USE_FACEBTNS
 #include <ogc/lwp_watchdog.h>
-
 /* eh. we have AHB access. Lol. */
 #include <ogc/machine/processor.h>
 #endif
+/* </Includes> */
 
+/* <Globals> */
 #ifdef INPUT_USB_KEYBOARD
 /* USB Keyboard stuffs */
 static lwp_t kbd_thread_hndl = LWP_THREAD_NULL;
 static volatile bool kbd_thread_should_run = false;
 static uint32_t kbd_buttons;
 
-uint16_t keyboardButtonMap[0x100] = {
+static const uint16_t keyboardButtonMap[0x100] = {
 	[0x1B] = INPUT_X,
 	[0x1C] = INPUT_Y,
 
-	[0x28] = INPUT_A,
-	[0x29] = INPUT_START, // ESC
+	[0x28] = INPUT_A, // Enter
+	[0x29] = INPUT_HOME, // ESC
 	[0x2A] = INPUT_B,
 
 	[0x2D] = 0, // -
-	[0x2E] = 0, // +
+	[0x2E] = INPUT_START, // +
 
-	[0x4A] = INPUT_START,
+	[0x4A] = INPUT_HOME,
 
 	[0x4F] = INPUT_RIGHT,
 	[0x50] = INPUT_LEFT,
@@ -55,7 +57,7 @@ uint16_t keyboardButtonMap[0x100] = {
 	[0x52] = INPUT_UP,
 
 	[0x56] = 0, // - (Numpad)
-	[0x57] = 0, // + (Numpad)
+	[0x57] = INPUT_START, // + (Numpad)
 	[0x58] = INPUT_A,
 };
 
@@ -87,7 +89,7 @@ void* kbd_thread(void* userp) {
 	return NULL;
 }
 
-#endif
+#endif /* INPUT_USB_KEYBOARD */
 
 #ifdef INPUT_USE_FACEBTNS
 #define HW_GPIO_IN			0x0D8000E8
@@ -170,7 +172,73 @@ void hollywood_irq_handler(uint32_t irq, void *ctx) {
 }
 
 #endif /* 0 */
-#endif
+#endif /* INPUT_USE_FACEBTNS */
+
+#define INPUT_MAP(button, input) [__builtin_ctz(button)] = input
+
+#ifdef INPUT_WIIMOTE
+#define WPAD_INPUT_MAP(button, input) INPUT_MAP(WPAD_BUTTON_ ## button, INPUT_ ## input)
+#define WPAD_INPUT_MAP_S(button) WPAD_INPUT_MAP(button, button)
+#define WPAD_CLASSIC_INPUT_MAP(button, input) INPUT_MAP(WPAD_CLASSIC_BUTTON_ ## button, INPUT_ ## input)
+#define WPAD_CLASSIC_INPUT_MAP_S(button) WPAD_CLASSIC_INPUT_MAP(button, button)
+
+static const uint32_t wpadButtonMap[32] = {
+	WPAD_INPUT_MAP_S(A),
+	WPAD_INPUT_MAP_S(B),
+	WPAD_INPUT_MAP(1, X),
+	WPAD_INPUT_MAP(2, Y),
+
+	WPAD_INPUT_MAP_S(UP),
+	WPAD_INPUT_MAP_S(DOWN),
+	WPAD_INPUT_MAP_S(LEFT),
+	WPAD_INPUT_MAP_S(RIGHT),
+
+	// WPAD_INPUT_MAP(PLUS, START),
+	WPAD_INPUT_MAP_S(HOME),
+
+	WPAD_CLASSIC_INPUT_MAP_S(A),
+	WPAD_CLASSIC_INPUT_MAP_S(B),
+	WPAD_CLASSIC_INPUT_MAP_S(X),
+	WPAD_CLASSIC_INPUT_MAP_S(Y),
+
+	WPAD_CLASSIC_INPUT_MAP_S(UP),
+	WPAD_CLASSIC_INPUT_MAP_S(DOWN),
+	WPAD_CLASSIC_INPUT_MAP_S(LEFT),
+	WPAD_CLASSIC_INPUT_MAP_S(RIGHT),
+
+	WPAD_CLASSIC_INPUT_MAP(PLUS, START),
+	WPAD_CLASSIC_INPUT_MAP_S(HOME),
+};
+#undef WPAD_INPUT_MAP
+#undef WPAD_INPUT_MAP_S
+#undef WPAD_CLASSIC_INPUT_MAP
+#undef WPAD_CLASSIC_INPUT_MAP_S
+#endif /* INPUT_WIIMOTE */
+
+#ifdef INPUT_GCN
+#define PAD_INPUT_MAP(button, input) INPUT_MAP(PAD_BUTTON_ ## button, INPUT_ ## input)
+#define PAD_INPUT_MAP_S(button) PAD_INPUT_MAP(button, button)
+
+static const uint32_t padButtonMap[32] = {
+	PAD_INPUT_MAP_S(A),
+	PAD_INPUT_MAP_S(B),
+	PAD_INPUT_MAP_S(X),
+	PAD_INPUT_MAP_S(Y),
+
+	PAD_INPUT_MAP_S(UP),
+	PAD_INPUT_MAP_S(DOWN),
+	PAD_INPUT_MAP_S(LEFT),
+	PAD_INPUT_MAP_S(RIGHT),
+
+	PAD_INPUT_MAP_S(START),
+};
+#undef PAD_INPUT_MAP
+#undef PAD_INPUT_MAP_S
+#endif /* INPUT_GCN */
+
+#undef INPUT_MAP
+/* </Globals> */
+
 void input_init() {
 	if (input_initialized)
 		return;
@@ -208,16 +276,17 @@ void input_shutdown() {
 		return;
 
 #ifdef INPUT_WIIMOTE
+	WPAD_Flush(WPAD_CHAN_ALL);
 	WPAD_Shutdown();
 #endif
 
 #ifdef INPUT_USB_KEYBOARD
 	kbd_thread_should_run = false;
-	usleep(400);
 	USBKeyboard_Close();
 	USBKeyboard_Deinitialize();
 	if (kbd_thread_hndl != LWP_THREAD_NULL)
 		LWP_JoinThread(kbd_thread_hndl, 0);
+
 
 	kbd_thread_hndl = LWP_THREAD_NULL;
 #endif
@@ -229,6 +298,7 @@ uint32_t input_wait(uint32_t mask) {
 	uint32_t ret = 0;
 
 	do {
+		VIDEO_WaitVSync();
 		input_scan();
 	} while ((ret = input_read(mask)) == 0);
 
@@ -241,35 +311,21 @@ uint32_t input_read(uint32_t mask) {
 	if (!mask) mask = ~0;
 
 #ifdef INPUT_WIIMOTE
-	uint32_t wm_down = WPAD_ButtonsDown(0);
+	uint32_t wm_down = WPAD_ButtonsDown(WPAD_CHAN_0);
 
-	if (wm_down & (WPAD_BUTTON_A | WPAD_CLASSIC_BUTTON_A)) button |= INPUT_A;
-	if (wm_down & (WPAD_BUTTON_B | WPAD_CLASSIC_BUTTON_B)) button |= INPUT_B;
-	if (wm_down & (WPAD_BUTTON_1 | WPAD_CLASSIC_BUTTON_X)) button |= INPUT_X;
-	if (wm_down & (WPAD_BUTTON_2 | WPAD_CLASSIC_BUTTON_Y)) button |= INPUT_Y;
-
-	if (wm_down & (WPAD_BUTTON_UP | WPAD_CLASSIC_BUTTON_UP)) button |= INPUT_UP;
-	if (wm_down & (WPAD_BUTTON_DOWN | WPAD_CLASSIC_BUTTON_DOWN)) button |= INPUT_DOWN;
-	if (wm_down & (WPAD_BUTTON_LEFT | WPAD_CLASSIC_BUTTON_LEFT)) button |= INPUT_LEFT;
-	if (wm_down & (WPAD_BUTTON_RIGHT | WPAD_CLASSIC_BUTTON_RIGHT)) button |= INPUT_RIGHT;
-
-	if (wm_down & WPAD_BUTTON_HOME) button |= INPUT_START;
+	for (int i = 0; i < 32; i++) {
+		if (wm_down & (1 << i))
+			button |= wpadButtonMap[i];
+	}
 #endif
 
 #ifdef INPUT_GCN
-	uint32_t gcn_down = PAD_ButtonsDown(0);
+	uint32_t gcn_down = PAD_ButtonsDown(PAD_CHAN0);
 
-	if (gcn_down & PAD_BUTTON_A) button |= INPUT_A;
-	if (gcn_down & PAD_BUTTON_B) button |= INPUT_B;
-	if (gcn_down & PAD_BUTTON_X) button |= INPUT_X;
-	if (gcn_down & PAD_BUTTON_Y) button |= INPUT_Y;
-
-	if (gcn_down & PAD_BUTTON_UP) button |= INPUT_UP;
-	if (gcn_down & PAD_BUTTON_DOWN) button |= INPUT_DOWN;
-	if (gcn_down & PAD_BUTTON_LEFT) button |= INPUT_LEFT;
-	if (gcn_down & PAD_BUTTON_RIGHT) button |= INPUT_RIGHT;
-
-	if (gcn_down & PAD_BUTTON_START) button |= INPUT_START;
+	for (int i = 0; i < 32; i++) {
+		if (gcn_down & (1 << i))
+			button |= padButtonMap[i];
+	}
 #endif
 
 #ifdef INPUT_USB_KEYBOARD

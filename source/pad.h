@@ -12,6 +12,7 @@ enum {
     INPUT_RIGHT     = 1 << 7,
 
     INPUT_START     = 1 << 8,
+    INPUT_HOME      = 1 << 9, // Man
 
     INPUT_EJECT     = 1 << 29,
     INPUT_POWER     = 1 << 30,
