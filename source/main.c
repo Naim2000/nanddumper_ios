@@ -47,19 +47,28 @@ int __IOS_LoadStartupIOS(void) {
 	uint8_t versions[] = { 58, 0 };
 #endif
 
+	int ret = __ES_Init();
+	if (ret < 0)
+		return ret;
+
 	int target = IOS_GetVersion();
 
 	for (uint8_t *i = versions; *i; i++) {
 		uint64_t tid = 0x0000000100000000 | *i;
-		uint32_t x;
+		uint32_t x = 0;
 		// The older IOSes only have the TMD view functions. Be nice.
-		// 3 contents is a stub. stubs still have FS, so maaaybe we can work with them, but they have no ES, so we can't leave. Not normally, anyways.
-		if (ES_GetTMDViewSize(tid, &x) == 0 && x != offsetof(tmd_view, contents[3])
-		// Must have 1 ticket.
-		&&	ES_GetNumTicketViews(tid, &x) == 0 && x == 1) {
-			target = *i;
-			break;
-		}
+		int ret = ES_GetTMDViewSize(tid, &x);
+		// 3 contents is a stub. stubs still have FS, so maaaybe we can work with them, but they have no ES*, so we can't leave. Not normally, anyways.
+		if (ret < 0 || x == offsetof(tmd_view, contents[3]))
+			continue;
+
+		ret = ES_GetNumTicketViews(tid, &x);
+		// System titles (1-2 ~ 1-257) only have 1 ticket.
+		if (ret < 0 || x != 1)
+			continue;
+
+		target = *i;
+		break;
 	}
 
 	return IOS_ReloadIOS(target);
