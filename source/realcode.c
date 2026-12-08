@@ -30,6 +30,13 @@ int realcode_init() {
 	return ret;
 }
 
+void realcode_close() {
+	if (fd >= 0) {
+		IOS_Close(fd);
+		fd = IPC_ENOENT;
+	}
+}
+
 void* IOS_VirtualToPhysical(void* addr) {
 	// Pointer is not checked by IPC if size == 0
 	return (void *)IOS_Ioctl(fd, 0, (void *)addr, 0, 0, 0);

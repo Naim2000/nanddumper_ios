@@ -1,4 +1,5 @@
 int realcode_init();
+void realcode_close();
 
 void* IOS_VirtualToPhysical(void* addr);
 void IOS_InvalidateDCache(const void* addr, uint32_t len);

@@ -15,29 +15,25 @@
 #include <ogc/ipc.h>
 #include <ogc/es.h>
 #include <ogc/isfs.h>
-#ifndef NANDDUMPER_READ_TEST
-#include <fat.h>
-#endif
 
 #include "config.h"
 #include "common.h"
-#include "font.h"
+#include "video.h"
 #include "pad.h"
 #include "sys.h"
 #include "prodinfo.h"
 #include "keys.h"
 #include "flash.h"
 #include "sha.h"
+#include "realcode.h"
+
 #ifndef NANDDUMPER_READ_TEST
+#include <fat.h>
 #include "fatMounter.h"
 #endif
 
-#include "realcode.h"
 
 void __exception_setreload(unsigned seconds);
-
-static PrintConsole console;
-#define printf_clearln(fmt, ...) printf("%s" fmt, "\r" CONSOLE_ESC(K), ##__VA_ARGS__)
 
 // called down in SYS_PreMain
 int __IOS_LoadStartupIOS(void) {
@@ -46,7 +42,6 @@ int __IOS_LoadStartupIOS(void) {
 #else
 	uint8_t versions[] = { 58, 0 };
 #endif
-
 	int ret = __ES_Init();
 	if (ret < 0)
 		return ret;
@@ -255,19 +250,11 @@ int do_nand_backup()
 
 	uint64_t start = gettime();
 	uint64_t lastupdate = 0;
-	puts("Press HOME/START/EJECT to stop.");
+	char progress_text[80];
+	puts("Press (hold?) HOME/START/EJECT to stop.");
 
 	for (unsigned int i = 0; i < n_blocks; i++) {
 		uint8_t *ptr_block = buffer + ((i % buffer_cnt) * block_spare_sz);
-
-		if (diff_msec(lastupdate, gettime()) >= 200 || (i + 1) == n_blocks) {
-			lastupdate = gettime();
-
-			int barwidth = console.windowWidth - ( 16 /* [ XXXX / XXXX ] */ + 1);
-			int r = ((i + 1) * barwidth) / n_blocks;
-
-			printf_clearln("[ %4u / %4u ] " CONSOLE_BG_GREEN "%*s" CONSOLE_RESET "%*s", i + 1, n_blocks, r, "", barwidth - r, "");
-		}
 
 		for (unsigned int j = 0; j < FLASH_SHIFT(pages_per_block); j++) {
 			uint8_t* ptr_page = ptr_block + (j * page_spare_sz);
@@ -307,37 +294,80 @@ int do_nand_backup()
 		unsigned write_cnt = (i % buffer_cnt) + 1;
 		if (write_cnt == buffer_cnt || i + 1 >= n_blocks) {
 			// Time to write
-
 			// Retrying is not worth it
+			// Actually let's give retrying another shot
+			// Nevermind it won't work because fatfs keeps track of errors on it's own fuck
+			// int tries = 0, max = 3;
 			if (!fwrite(buffer, block_spare_sz * write_cnt, 1, fp)) {
-				perror("\nfwrite");
+				perror("fwrite");
+
+				// if (++tries > max)
+				sprintf(progress_text, "[ %4u / %4u ] Failed...", i + 1, n_blocks);
+				progressbar95(progress_text, CONSOLE_COLOR_RED, i + 1, n_blocks);
 				goto cancel_backup;
+/*
+				int wait_time = tries * 10;
+				printf("Trying again in %us (try %i/%i). Press any button to skip.", wait_time, tries, max);
+				uint64_t time_start = gettime();
+				while (diff_sec(time_start, gettime()) < wait_time) {
+					for (int i = 0; i < 4; i++)
+						VIDEO_WaitVSync();
+
+					input_scan();
+					if (input_read(0))
+						break;
+				}
+
+				printf_clearln("Trying again. (try %i/%i)\n", tries, max);
+*/
 			}
 		}
 #endif
+
+		if (diff_msec(lastupdate, gettime()) >= 200 || (i + 1) == n_blocks) {
+			lastupdate = gettime();
+
+			int elapsed_ms = diff_msec(start, lastupdate);
+			// only calculate the ETA 3 seconds in
+			if (elapsed_ms < 3000) {
+				sprintf(progress_text, "[ %4u / %4u ]", i + 1, n_blocks);
+			}
+			else {
+				// okay, how far have we gotten in how much time
+				int time_per_block_ms = elapsed_ms / (i + 1);
+
+				// now, multiply that by the blocks left
+				int eta_remaining_ms = time_per_block_ms * (n_blocks - (i + 1));
+				int eta_remaining_sec = eta_remaining_ms / 1000;
+
+				sprintf(progress_text, "[ %4u / %4u ] ETA %02u:%02u", i + 1, n_blocks, eta_remaining_sec / 60, eta_remaining_sec % 60);
+			}
+
+			progressbar95(progress_text, CONSOLE_COLOR_GREEN, i + 1, n_blocks);
+		}
 
 		input_scan();
 		if (input_read(INPUT_HOME | INPUT_START | INPUT_EJECT)) {
 			// Time to exit
-#ifdef NANDDUMPER_READ_TEST
-			printf_clearln("");
-			goto cancel_backup;
-#else
+#ifndef NANDDUMPER_READ_TEST
 			uint64_t time_now = gettime();
 			unsigned int time_diff = diff_sec(want_exit_time, time_now);
-			if ((time_diff - 1) <= 14) {
-				printf_clearln("Cancelled by user.\n");
+			if (time_diff >= 15)
+			{
+				printf(CONSOLE_ESC(37;2m) "(Press that again in 1-15s.)" CONSOLE_RESET "\n");
+				want_exit_time = time_now;
+			}
+			else if (time_diff > 1)
+#endif
+			{
+				// printf_clearln("Cancelled by user.\n");
+				sprintf(progress_text, "[ %4u / %4u ] Cancelled by user.", i + 1, n_blocks);
+				progressbar95(progress_text, CONSOLE_COLOR_YELLOW, i + 1, n_blocks);
 				goto cancel_backup;
 			}
-
-			printf_clearln(CONSOLE_ESC(37;2m) "(Press that again in 1-15s.)" CONSOLE_RESET "\n");
-			want_exit_time = time_now;
-#endif
 		}
-
 	}
 
-	putchar('\n');
 #ifndef NANDDUMPER_READ_TEST
 	memcpy(buffer, keys, sizeof(KeysBin));
 	Sha_Update(&sha, buffer, sizeof(KeysBin));
@@ -373,7 +403,8 @@ int do_nand_backup()
 	}
 #endif
 
-	printf("Time elapsed: %.3fs\n", diff_msec(start, gettime()) / 1.0e+3);
+	sprintf(progress_text, "[ %4u / %4u ] Finished! Took %.3fs.", n_blocks, n_blocks, diff_msec(start, gettime()) / 1.0e+3);
+	progressbar95(progress_text, CONSOLE_COLOR_GREEN, n_blocks, n_blocks);
 out:
 	Flash_Close();
 	free(buffer);
@@ -393,10 +424,6 @@ cancel_backup:
 #define STR(X) _STR(X)
 int main(void) {
 	__exception_setreload(30);
-	VIDEO_Init();
-	consoleInit(&console);
-	consoleSetFont(&console, &the_cool_font);
-	consoleSetWindow(&console, 2, 2, console.con_cols - 2, console.con_rows - 2);
 
 #ifdef NANDDUMPER_READ_TEST
 	puts(CONSOLE_BG_GREEN "nanddumper@IOS " STR(NANDDUMPER_REVISION) " by thepikachugamer" CONSOLE_RESET);
@@ -404,6 +431,10 @@ int main(void) {
 	puts("nanddumper@IOS " STR(NANDDUMPER_REVISION) " by thepikachugamer");
 #endif
 	printf("running on IOS%uv%u (v%u.%u)\n\n", IOS_GetVersion(), IOS_GetRevision(), IOS_GetRevisionMajor(), IOS_GetRevisionMinor());
+
+	// ?
+	gConsole.windowHeight -= (gConsole.windowY = gConsole.cursorY);
+	gConsole.cursorY = 1;
 
 	input_init();
 	ISFS_Initialize();
@@ -430,6 +461,8 @@ int main(void) {
 	ret = patch_flash_access();
 	if (ret < 0)
 		goto out;
+
+	realcode_close();
 
 	KeysBin keys = {};
 	sprintf(keys.comment,
@@ -472,8 +505,7 @@ int main(void) {
 			printf_clearln("[*] Device: < %s > ", devices[x].friendlyName);
 			uint32_t buttons = input_wait(0);
 			if (buttons & INPUT_LEFT) {
-				if (x == 0) x = fat_num_devices;
-				x--;
+				if (x-- == 0) x = fat_num_devices;
 			}
 			else if (buttons & (INPUT_RIGHT | INPUT_POWER)) {
 				if (++x == fat_num_devices) x = 0;
@@ -498,12 +530,10 @@ int main(void) {
 	}
 
 
-	char keys_path[100], nand_path[100];
-	// ehh, why was i numbering the keys file // why was i dating it as well ....
-	sprintf(keys_path, "%s:" BACKUP_DIR "/%s_keys.bin", dev->name, serial);
-	for (char *base = keys_path, *ptr = base; (ptr = strchr(ptr, '/')) != NULL; ptr++)
-	{
-		*ptr = 0;
+	char filepath[100];
+	sprintf(filepath, "%s:" BACKUP_DIR "/%s_keys.bin", dev->name, serial);
+	for (char *base = filepath, *ptr = base; (ptr = strchr(ptr, '/')) != NULL; ptr++) {
+		*ptr = '\0';
 		if (mkdir(base, 0644) < 0 && errno != EEXIST) {
 			perror(base);
 			ret = -errno;
@@ -513,25 +543,23 @@ int main(void) {
 	}
 
 	struct stat st;
-	for (int i = 0; i < 100; i++) {
-		sprintf(nand_path, "%s:" BACKUP_DIR "/%s_%s_nand_%02d.bin", dev->name, datestr, serial, i);
-
-		if (stat(nand_path, &st) < 0)
-			break;
-	}
-
-
-	if (stat(keys_path, &st) < 0) /* Don't update the keys if they're already there, waste of time */
-	{
-		FILE* fp = fopen(keys_path, "wb");
+	if (stat(filepath, &st) < 0) { /* Don't update the keys if they're already there, waste of time */
+		FILE* fp = fopen(filepath, "wb");
 
 		if (fp == NULL) {
 			perror("fopen(keys.bin)");
 		} else {
 			fwrite(&keys, sizeof keys, 1, fp);
 			fclose(fp);
-			printf("Saved keys to %s\n", keys_path);
+			printf("Saved keys to %s\n", filepath);
 		}
+	}
+
+	for (int i = 0; i < 100; i++) {
+		sprintf(filepath, "%s:" BACKUP_DIR "/%s_%s_nand_%02d.bin", dev->name, datestr, serial, i);
+
+		if (stat(filepath, &st) < 0)
+			break;
 	}
 
 	puts("Start the NAND backup now?");
@@ -541,9 +569,11 @@ int main(void) {
 		goto out_nowait;
 
 
-	printf("Saving to %s\n", nand_path);
-	ret = do_nand_backup(nand_path, &keys);
+	cls();
+	printf("Saving to %s\n", filepath);
+	ret = do_nand_backup(filepath, &keys);
 #else
+	cls();
 	ret = do_nand_backup();
 #endif
 out:

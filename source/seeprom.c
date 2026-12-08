@@ -17,10 +17,11 @@ static volatile uint32_t* const HW_REG_BASE = (volatile uint32_t *)0xcd800000;
 #define EEP_MOSI	(1 << 12)
 #define EEP_MISO	(1 << 13)
 
-// This function does not seem to be in any headers
-extern void udelay(int us);
+// This function does not seem to be in any headers // Big news!!!
+// extern void udelay(int us);
+#include <tuxedo/ppc/clock.h>
 static inline void seeprom_delay() {
-	udelay(5);
+	PPCBusyWaitUs(5);
 }
 
 static inline void set_bits(int reg, unsigned mask, bool set) {
@@ -94,15 +95,13 @@ static void seeprom_send(unsigned n_bits, uint32_t value) {
 }
 
 static void seeprom_zero(unsigned count) {
-	while (count) {
+	while (count--) {
 		seeprom_clk(false);
 		seeprom_cs(false); // Lol, how come this one is a direct write and then the enable one is a separate call
 		seeprom_mosi(false);
 		seeprom_delay();
 		seeprom_clk(true);
 		seeprom_delay();
-
-		count--;
 	}
 	seeprom_clk(false);
 }
